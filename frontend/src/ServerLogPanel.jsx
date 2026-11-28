@@ -26,9 +26,9 @@ export default function ServerLogPanel({ runId, active, onClose }) {
     document.addEventListener('mouseup', onUp, { once: true });
   }, []);
 
-  // ── Poll logs while run is active ───────────────────────────────
+  // ── Poll logs while run is active (and keep them after it ends) ──
   useEffect(() => {
-    if (!runId || !active) {
+    if (!runId) {
       setLines([]);
       return;
     }

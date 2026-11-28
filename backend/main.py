@@ -153,10 +153,15 @@ async def get_run_logs(run_id: str, tail: int = Query(200, alias="tail", descrip
     """Return the last N lines from this run's server log."""
     # Check active runs first
     handler = _run_log_handlers.get(run_id)
-    if handler is None:
-        raise HTTPException(status_code=404, detail="Run not found or no longer active")
-    # The handler's baseFilename gives us the actual log file path
-    log_file = Path(handler.baseFilename)
+    if handler is not None:
+        log_file = Path(handler.baseFilename)
+    else:
+        # Fall back: find the run's log directory on disk (e.g. runs/*_<run_id>/server.log)
+        run_dirs = sorted(RUNS_DIR.glob(f"*_{run_id}"), reverse=True)
+        if not run_dirs:
+            raise HTTPException(status_code=404, detail="Run not found or no longer active")
+        log_file = run_dirs[0] / "server.log"
+
     if not log_file.exists() or log_file.stat().st_size == 0:
         return {"lines": []}
     with open(log_file, "r", encoding="utf-8") as f:

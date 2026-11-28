@@ -41,7 +41,7 @@ async def call_llm(
     system_prompt: str,
     user_message: str,
     temperature: float = 0.3,
-    max_tokens: int = 8192,
+    max_tokens: int = 4096,
     on_retry=None,
 ) -> str:
     """Call the LLM via NIM with rate-limit handling and infinite retry.
@@ -88,6 +88,10 @@ async def call_llm(
     num_keys = len(api_keys)
     base_url = os.getenv("NIM_BASE_URL", "https://integrate.api.nvidia.com/v1")
 
+    # Timeout: NVIDIA NIM can hang without responding; cap each call so we
+    # can retry with a different key instead of being stuck forever.
+    LLM_TIMEOUT = float(os.getenv("NIM_LLM_TIMEOUT", "120"))
+
     retry_cb = on_retry or _retry_hook
 
     attempt = 1
@@ -99,19 +103,22 @@ async def call_llm(
             if num_keys > 1:
                 key_idx = (_call_counter + attempt - 1) % num_keys
                 key = api_keys[key_idx]
-                client = AsyncOpenAI(api_key=key, base_url=base_url)
+                client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=LLM_TIMEOUT)
             else:
                 client = openai_client
                 key_idx = 0
 
-            response = await client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message},
-                ],
-                temperature=temperature,
-                max_tokens=max_tokens,
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_message},
+                    ],
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                ),
+                timeout=LLM_TIMEOUT,
             )
             _call_counter += 1  # advance for the next call
             return response.choices[0].message.content or ""
@@ -120,8 +127,9 @@ async def call_llm(
             status = _extract_status(e)
 
             is_degraded = "DEGRADED" in str(e)
+            is_timeout = isinstance(e, asyncio.TimeoutError) or status is None
 
-            if status in (429, 502, 503) or is_degraded:
+            if status in (403, 429, 502, 503) or is_degraded or is_timeout:
                 # Infinite retry on throttling or NVIDIA NIM DEGRADED — never give up
                 wait = min(2 ** attempt + (attempt * 0.5), 30.0)  # exponential backoff + jitter, cap at 30s
                 key_idx = (_call_counter + attempt - 1) % num_keys if num_keys > 1 else 0

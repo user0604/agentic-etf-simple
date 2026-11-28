@@ -16,7 +16,8 @@ from openai import AsyncOpenAI
 
 logger = logging.getLogger(__name__)
 
-load_dotenv()
+from pathlib import Path
+load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
 
 
 class Phase(str, Enum):
@@ -46,7 +47,8 @@ class Orchestrator:
         self.budget = budget
         self.purchase_date = purchase_date
         self.run_id = run_id or uuid.uuid4().hex[:12]
-        self.model = os.getenv("NIM_MODEL", "deepseek-ai/deepseek-v4-pro")
+        self.model = os.getenv("NIM_MODEL", "deepseek-ai/deepseek-r1")
+        print("DEBUG NIM_MODEL =", os.getenv("NIM_MODEL", "<NOT SET>"))
         nim_base_url = os.getenv("NIM_BASE_URL", "https://integrate.api.nvidia.com/v1")
         nim_api_key = os.getenv("NVIDIA_NIM_API_KEY", "")
         # Parse comma-separated keys — use only the first for the default client;
@@ -114,7 +116,7 @@ class Orchestrator:
                         else:
                             d[k] = v
                     else:
-                        d["topic"] = t
+                        d["topic"] = part.strip()
                 normalized.append(d)
             else:
                 normalized.append(t)
@@ -253,6 +255,12 @@ class Orchestrator:
         for entry in self.task_queue:
             agent_id = entry["assigned_to"]
             task = entry["task"]
+            # Normalize string tasks to dicts (safety net for LLM output variance)
+            if isinstance(task, str):
+                task = {"topic": task}
+            elif not isinstance(task, dict):
+                task = {"topic": str(task)}
+            entry["task"] = task
             self.x_agents[agent_id] = AgentStatus.WORKING
             await self._emit(agent_id, "working", f"Submitting plan for {task.get('topic', 'unknown')}")
             plan = await self._call_agent(
@@ -264,6 +272,10 @@ class Orchestrator:
         for agent_id, plan in plans.items():
             plan_hash = plan.get("plan_hash") or await self._compute_plan_hash(plan)
             task = next((t["task"] for t in self.task_queue if t["assigned_to"] == agent_id), {})
+            if isinstance(task, str):
+                task = {"topic": task}
+            elif not isinstance(task, dict):
+                task = {"topic": str(task)}
             existing_coverage = list(self.research_cache.keys())
 
             if plan_hash in self.research_cache:
